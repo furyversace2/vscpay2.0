@@ -210,4 +210,100 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS audit_logs_created ON audit_logs (created_at DESC);
+
+-- ===== Segurança, autenticação e Super Administrador =====
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMPTZ NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS blocked_at TIMESTAMPTZ NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS blocked_reason TEXT NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS permissions JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+-- Sessões de usuário (permite revogação / expiração real no servidor)
+CREATE TABLE IF NOT EXISTS user_sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  token_hash TEXT NOT NULL,
+  ip TEXT NULL,
+  user_agent TEXT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ NULL
+);
+CREATE INDEX IF NOT EXISTS user_sessions_user ON user_sessions (user_id, expires_at DESC);
+
+-- Sessões administrativas (separadas das sessões de usuário)
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  token_hash TEXT NOT NULL,
+  ip TEXT NULL,
+  user_agent TEXT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  reauth_at TIMESTAMPTZ NULL,
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ NULL
+);
+
+-- Desafio de senha administrativa (etapa 1 -> etapa 2 do 2FA)
+CREATE TABLE IF NOT EXISTS admin_challenges (
+  id TEXT PRIMARY KEY,
+  ip TEXT NULL,
+  user_agent TEXT NULL,
+  consumed_at TIMESTAMPTZ NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Códigos 2FA por e-mail: armazena apenas hash do código
+CREATE TABLE IF NOT EXISTS admin_2fa_codes (
+  id TEXT PRIMARY KEY,
+  challenge_id TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 5,
+  sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at TIMESTAMPTZ NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS admin_2fa_challenge ON admin_2fa_codes (challenge_id, created_at DESC);
+
+-- Controle de força bruta / rate limit persistente
+CREATE TABLE IF NOT EXISTS auth_throttle (
+  key TEXT PRIMARY KEY,
+  count INTEGER NOT NULL DEFAULT 0,
+  window_start TIMESTAMPTZ NOT NULL DEFAULT now(),
+  locked_until TIMESTAMPTZ NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Logs de autenticação (usuários e administrador)
+CREATE TABLE IF NOT EXISTS auth_logs (
+  id TEXT PRIMARY KEY,
+  scope TEXT NOT NULL DEFAULT 'user',
+  email TEXT NULL,
+  user_id TEXT NULL,
+  action TEXT NOT NULL,
+  success BOOLEAN NOT NULL DEFAULT false,
+  ip TEXT NULL,
+  user_agent TEXT NULL,
+  detail TEXT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS auth_logs_created ON auth_logs (created_at DESC);
+
+-- Tokens de uso único (verificação de e-mail, redefinição de senha)
+CREATE TABLE IF NOT EXISTS email_tokens (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  email TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  token_hash TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at TIMESTAMPTZ NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS email_tokens_hash ON email_tokens (token_hash, purpose);
 `;
