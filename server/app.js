@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { config } from './config.js';
 import { errorHandler, notFound } from './lib/http.js';
 import { authRouter } from './routes/auth.js';
+import { adminRouter } from './routes/admin.js';
 import { appRouter } from './routes/app.js';
 import { apiV1 } from './routes/apiV1.js';
 import { inboundRouter } from './routes/webhooksInbound.js';
@@ -55,6 +56,7 @@ export function createApp() {
   app.get('/api/health', healthHandler);
 
   app.use('/api/auth', authRouter);
+  app.use('/api/admin', adminRouter);
   app.use('/api/app', appRouter);
   app.use('/api/v1', apiV1);
   app.use('/webhooks', inboundRouter);
