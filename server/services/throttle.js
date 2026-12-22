@@ -7,13 +7,21 @@ import { query } from '../db/index.js';
 export async function checkThrottle(key) {
   const res = await query('SELECT * FROM auth_throttle WHERE key = $1', [key]);
   const row = res.rows[0];
-  if (!row || !row.locked_until) return { locked: false, retry_after_seconds: 0 };
+  if (!row || !row.locked_until) return { locked: false, retry_after_seconds: 0, retryAfterSeconds: 0 };
   const until = new Date(row.locked_until).getTime();
-  if (until > Date.now()) return { locked: true, retry_after_seconds: Math.ceil((until - Date.now()) / 1000) };
-  return { locked: false, retry_after_seconds: 0 };
+  if (until > Date.now()) {
+    const retry = Math.ceil((until - Date.now()) / 1000);
+    return { locked: true, retry_after_seconds: retry, retryAfterSeconds: retry };
+  }
+  return { locked: false, retry_after_seconds: 0, retryAfterSeconds: 0 };
 }
 
-export async function registerFailure(key, { max = 5, windowSeconds = 900, lockSeconds = 900 } = {}) {
+// Aceita configuração por objeto ou posicional: registerFailure(key, max, windowSeconds, lockSeconds).
+export async function registerFailure(key, options = {}) {
+  const opts = typeof options === 'object' && options !== null ? options : null;
+  const max = Number(opts?.max) || (typeof options === 'number' && options > 0 ? options : 5);
+  const windowSeconds = Number(opts?.windowSeconds ?? arguments[2]) || 900;
+  const lockSeconds = Number(opts?.lockSeconds ?? arguments[3]) || 900;
   const now = Date.now();
   const res = await query('SELECT * FROM auth_throttle WHERE key = $1', [key]);
   const row = res.rows[0];

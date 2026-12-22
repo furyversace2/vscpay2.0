@@ -246,29 +246,26 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
   revoked_at TIMESTAMPTZ NULL
 );
 
--- Desafio de senha administrativa (etapa 1 -> etapa 2 do 2FA)
+-- Desafio de senha administrativa (etapa 1 -> etapa 2 do 2FA).
+-- Armazena apenas o hash do código 2FA, nunca o código em texto claro.
 CREATE TABLE IF NOT EXISTS admin_challenges (
   id TEXT PRIMARY KEY,
+  code_hash TEXT NOT NULL,
   ip TEXT NULL,
   user_agent TEXT NULL,
-  consumed_at TIMESTAMPTZ NULL,
-  expires_at TIMESTAMPTZ NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
--- Códigos 2FA por e-mail: armazena apenas hash do código
-CREATE TABLE IF NOT EXISTS admin_2fa_codes (
-  id TEXT PRIMARY KEY,
-  challenge_id TEXT NOT NULL,
-  code_hash TEXT NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0,
   max_attempts INTEGER NOT NULL DEFAULT 5,
-  sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   expires_at TIMESTAMPTZ NOT NULL,
   used_at TIMESTAMPTZ NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS admin_2fa_challenge ON admin_2fa_codes (challenge_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS admin_challenges_ip ON admin_challenges (ip, created_at DESC);
+
+-- Migração para bases criadas antes do hash/limite de tentativas no desafio.
+ALTER TABLE admin_challenges ADD COLUMN IF NOT EXISTS code_hash TEXT NULL;
+ALTER TABLE admin_challenges ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE admin_challenges ADD COLUMN IF NOT EXISTS max_attempts INTEGER NOT NULL DEFAULT 5;
+ALTER TABLE admin_challenges ADD COLUMN IF NOT EXISTS used_at TIMESTAMPTZ NULL;
 
 -- Controle de força bruta / rate limit persistente
 CREATE TABLE IF NOT EXISTS auth_throttle (
