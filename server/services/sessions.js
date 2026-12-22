@@ -21,7 +21,7 @@ export async function createUserSession(user, { ip = null, userAgent = null, exp
      VALUES ($1, $2, $3, $4, $5, $6, now())`,
     [sid, user.id, sha256Hex(token), ip, userAgent ? String(userAgent).slice(0, 300) : null, exp.toISOString()],
   );
-  return { token, session_id: sid, expires_at: exp.toISOString() };
+  return token;
 }
 
 export async function verifyUserSessionToken(token) {
@@ -67,7 +67,7 @@ export async function createAdminSession({ email, ip = null, userAgent = null, e
      VALUES ($1, $2, $3, $4, $5, $6, now())`,
     [sid, email, sha256Hex(token), ip, userAgent ? String(userAgent).slice(0, 300) : null, exp.toISOString()],
   );
-  return { token, session_id: sid, expires_at: exp.toISOString(), authenticated_at: new Date().toISOString() };
+  return token;
 }
 
 export async function verifyAdminSessionToken(token) {
