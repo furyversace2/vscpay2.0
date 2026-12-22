@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { adminPasswordConfigured, config } from '../config.js';
+import { adminPasswordConfigured, config, emailConfigured } from '../config.js';
 import { query } from '../db/index.js';
 import { randomId, randomNumericCode, sha256Hex, timingSafeEqualStr, verifyPassword } from '../lib/crypto.js';
 import { asyncRoute, badRequest, forbidden, HttpError, notFound, tooMany, unauthorized } from '../lib/http.js';
@@ -9,12 +9,10 @@ import { logAudit } from '../services/audit.js';
 import { logAuth } from '../services/authLog.js';
 import { checkThrottle, registerFailure } from '../services/throttle.js';
 import { emailProviderStatus, sendEmail } from '../services/email.js';
-import { emailConfigured } from '../config.js';
-import { createAdminSession, createAdminChallenge, revokeAllAdminSessions, revokeAdminSession, verifyAdminChallenge } from '../services/sessions.js';
+import { createAdminSession, createAdminChallenge, revokeAllAdminSessions, revokeAdminSessionByToken, verifyAdminChallenge } from '../services/sessions.js';
 import { getProviderConfig, getProviderStatus, saveProviderConfig } from '../services/settings.js';
 import { getPlatformSettings, updatePlatformSettings } from '../services/platformSettings.js';
 import { PERMISSION_KEYS, sanitizePermissionPatch, serializePermissions } from '../services/permissions.js';
-import { adminEmail, adminPasswordConfigured as hasAdminPwd } from '../config.js';
 
 export const adminRouter = Router();
 
@@ -55,12 +53,12 @@ adminRouter.get(
   '/status',
   asyncRoute(async (_req, res) => {
     res.json({
-      admin_configured: hasAdminPwd(),
+      admin_configured: adminPasswordConfigured(),
       email_configured: emailConfigured(),
-      admin_email: adminEmail() ? adminEmail().replace(/^(.).*(@.*)$/, (_, a, b) => `${a}***${b}`) : null,
-      code_ttl_seconds: config.adminCodeTtlSeconds,
-      resend_cooldown_seconds: config.adminCodeResendCooldownSeconds,
-      max_attempts: config.adminCodeMaxAttempts,
+      admin_email: config.adminEmail ? config.adminEmail.replace(/^(.).*(@.*)$/, (_, a, b) => `${a}***${b}`) : null,
+      code_ttl_seconds: config.admin2faTtlSeconds,
+      resend_cooldown_seconds: config.admin2faResendSeconds,
+      max_attempts: config.admin2faMaxAttempts,
     });
   }),
 );
@@ -74,7 +72,7 @@ adminRouter.post(
     const ip = clientIp(req);
     const ua = req.headers['user-agent'] || null;
 
-    if (!hasAdminPwd()) {
+    if (!adminPasswordConfigured()) {
       throw new HttpError(503, 'admin_not_configured', 'Super Administrador não está configurado no servidor. Defina VSCPAY_ADMIN_PASSWORD.');
     }
 
@@ -106,7 +104,7 @@ adminRouter.post(
 
     const code = randomNumericCode(6);
     const codeHash = sha256Hex(code);
-    const expiresAt = new Date(Date.now() + config.adminCodeTtlSeconds * 1000).toISOString();
+    const expiresAt = new Date(Date.now() + config.admin2faTtlSeconds * 1000).toISOString();
 
     // Invalida desafios anteriores e emite um novo (uso único).
     await query('UPDATE admin_challenges SET used_at = now() WHERE ip = $1 AND used_at IS NULL AND expires_at > now()', [ip]);
@@ -119,10 +117,10 @@ adminRouter.post(
 
     try {
       await sendEmail({
-        to: adminEmail(),
+        to: config.adminEmail,
         subject: 'VSCPAY — código de verificação administrativa',
-        text: `Seu código de verificação do Super Admin VSCPAY é: ${code}\n\nEle expira em ${Math.round(config.adminCodeTtlSeconds / 60)} minutos e só pode ser usado uma vez.\nSe você não solicitou este acesso, ignore este e-mail e altere a senha administrativa.`,
-        html: `<p>Seu código de verificação do Super Admin VSCPAY é:</p><p style="font-size:28px;font-weight:800;letter-spacing:6px">${code}</p><p>Ele expira em ${Math.round(config.adminCodeTtlSeconds / 60)} minutos e só pode ser usado uma vez.</p><p>Se você não solicitou este acesso, ignore este e-mail.</p>`,
+        text: `Seu código de verificação do Super Admin VSCPAY é: ${code}\n\nEle expira em ${Math.round(config.admin2faTtlSeconds / 60)} minutos e só pode ser usado uma vez.\nSe você não solicitou este acesso, ignore este e-mail e altere a senha administrativa.`,
+        html: `<p>Seu código de verificação do Super Admin VSCPAY é:</p><p style="font-size:28px;font-weight:800;letter-spacing:6px">${code}</p><p>Ele expira em ${Math.round(config.admin2faTtlSeconds / 60)} minutos e só pode ser usado uma vez.</p><p>Se você não solicitou este acesso, ignore este e-mail.</p>`,
       });
     } catch (err) {
       await query('UPDATE admin_challenges SET used_at = now() WHERE id = $1', [challengeId]).catch(() => {});
@@ -130,15 +128,15 @@ adminRouter.post(
       throw new HttpError(503, 'email_send_failed', 'Não foi possível enviar o código por e-mail. Verifique a configuração SMTP.');
     }
 
-    const challengeToken = await createAdminChallenge({ challengeId, ip, userAgent: ua, expiresInSeconds: config.adminCodeTtlSeconds });
+    const challengeToken = await createAdminChallenge({ challengeId, ip, userAgent: ua, expiresInSeconds: config.admin2faTtlSeconds });
     await logAuth({ scope: 'admin', email: 'admin', action: '2fa_send', success: true, ip, userAgent: ua });
     await logAudit({ actor: 'admin', action: 'admin.2fa_sent', entity: 'admin', entityId: challengeId, ip });
 
     res.json({
       challenge_token: challengeToken,
-      sent_to: adminEmail().replace(/^(.).*(@.*)$/, (_, a, b) => `${a}***${b}`),
-      expires_in_seconds: config.adminCodeTtlSeconds,
-      resend_cooldown_seconds: config.adminCodeResendCooldownSeconds,
+      sent_to: config.adminEmail.replace(/^(.).*(@.*)$/, (_, a, b) => `${a}***${b}`),
+      expires_in_seconds: config.admin2faTtlSeconds,
+      resend_cooldown_seconds: config.admin2faResendSeconds,
       message: 'Enviamos um código de verificação para o e-mail administrativo.',
     });
   }),
@@ -159,15 +157,15 @@ adminRouter.post(
 
     const resendLimit = await checkThrottle(`admin:resend:${challenge.id}`, {
       max: 1,
-      windowSeconds: config.adminCodeResendCooldownSeconds,
-      lockSeconds: config.adminCodeResendCooldownSeconds,
+      windowSeconds: config.admin2faResendSeconds,
+      lockSeconds: config.admin2faResendSeconds,
     });
     if (resendLimit.locked) {
       throw rateLimited(resendLimit.retryAfterSeconds, 'Aguarde para solicitar um novo código.');
     }
 
     const code = randomNumericCode(6);
-    const expiresAt = new Date(Date.now() + config.adminCodeTtlSeconds * 1000).toISOString();
+    const expiresAt = new Date(Date.now() + config.admin2faTtlSeconds * 1000).toISOString();
     await query('UPDATE admin_challenges SET used_at = now() WHERE id = $1', [challenge.id]);
     const inserted = await query(
       `INSERT INTO admin_challenges (id, code_hash, ip, user_agent, expires_at)
@@ -176,10 +174,10 @@ adminRouter.post(
     );
     try {
       await sendEmail({
-        to: adminEmail(),
+        to: config.adminEmail,
         subject: 'VSCPAY — novo código de verificação administrativa',
-        text: `Seu novo código de verificação do Super Admin VSCPAY é: ${code}\n\nEle expira em ${Math.round(config.adminCodeTtlSeconds / 60)} minutos.`,
-        html: `<p>Seu novo código de verificação do Super Admin VSCPAY é:</p><p style="font-size:28px;font-weight:800;letter-spacing:6px">${code}</p><p>Expira em ${Math.round(config.adminCodeTtlSeconds / 60)} minutos.</p>`,
+        text: `Seu novo código de verificação do Super Admin VSCPAY é: ${code}\n\nEle expira em ${Math.round(config.admin2faTtlSeconds / 60)} minutos.`,
+        html: `<p>Seu novo código de verificação do Super Admin VSCPAY é:</p><p style="font-size:28px;font-weight:800;letter-spacing:6px">${code}</p><p>Expira em ${Math.round(config.admin2faTtlSeconds / 60)} minutos.</p>`,
       });
     } catch {
       await query('UPDATE admin_challenges SET used_at = now() WHERE id = $1', [inserted.rows[0].id]).catch(() => {});
@@ -189,13 +187,13 @@ adminRouter.post(
       challengeId: inserted.rows[0].id,
       ip,
       userAgent: ua,
-      expiresInSeconds: config.adminCodeTtlSeconds,
+      expiresInSeconds: config.admin2faTtlSeconds,
     });
     await logAuth({ scope: 'admin', email: 'admin', action: '2fa_resend', success: true, ip, userAgent: ua });
     res.json({
       challenge_token: newToken,
-      expires_in_seconds: config.adminCodeTtlSeconds,
-      resend_cooldown_seconds: config.adminCodeResendCooldownSeconds,
+      expires_in_seconds: config.admin2faTtlSeconds,
+      resend_cooldown_seconds: config.admin2faResendSeconds,
     });
   }),
 );
@@ -216,7 +214,7 @@ adminRouter.post(
       await logAuth({ scope: 'admin', email: 'admin', action: '2fa_verify', success: false, ip, userAgent: ua, detail: 'invalid_challenge' });
       throw unauthorized('challenge_invalid', 'Desafio expirado ou inválido. Informe a senha administrativa novamente.');
     }
-    const row = challenge.challenge;
+    const row = challenge;
     if (row.used_at) {
       await logAuth({ scope: 'admin', email: 'admin', action: '2fa_verify', success: false, ip, userAgent: ua, detail: 'already_used' });
       throw unauthorized('code_used', 'Este código já foi utilizado. Solicite um novo código.');
@@ -230,7 +228,7 @@ adminRouter.post(
     }
 
     const attempts = Number(row.attempts || 0);
-    if (attempts >= config.adminCodeMaxAttempts) {
+    if (attempts >= config.admin2faMaxAttempts) {
       await query('UPDATE admin_challenges SET used_at = now() WHERE id = $1', [row.id]);
       await logAuth({ scope: 'admin', email: 'admin', action: '2fa_verify', success: false, ip, userAgent: ua, detail: 'max_attempts' });
       throw tooMany('too_many_attempts', 'Limite de tentativas do código atingido. Solicite um novo código informando a senha administrativa novamente.');
@@ -238,7 +236,7 @@ adminRouter.post(
 
     if (!timingSafeEqualStr(sha256Hex(code), row.code_hash)) {
       const next = attempts + 1;
-      if (next >= config.adminCodeMaxAttempts) {
+      if (next >= config.admin2faMaxAttempts) {
         await query('UPDATE admin_challenges SET attempts = $2, used_at = now() WHERE id = $1', [row.id, next]);
       } else {
         await query('UPDATE admin_challenges SET attempts = $2 WHERE id = $1', [row.id, next]);
@@ -262,7 +260,7 @@ adminRouter.post(
     res.json({
       token: sessionToken,
       expires_in_seconds: config.adminSessionHours * 3600,
-      admin: { email: adminEmail(), scope: 'superadmin' },
+      admin: { email: config.adminEmail, scope: 'superadmin' },
     });
   }),
 );
@@ -272,8 +270,8 @@ adminRouter.post(
   asyncRoute(async (req, res) => {
     const cookieToken = req.cookies?.vsc_admin_session || null;
     const bearerToken = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-    if (cookieToken) await revokeAdminSession(cookieToken).catch(() => {});
-    if (bearerToken) await revokeAdminSession(bearerToken).catch(() => {});
+    if (cookieToken) await revokeAdminSessionByToken(cookieToken).catch(() => {});
+    if (bearerToken) await revokeAdminSessionByToken(bearerToken).catch(() => {});
     res.clearCookie('vsc_admin_session', { path: '/' });
     await logAuth({ scope: 'admin', email: 'admin', action: 'logout', success: true, ip: clientIp(req) });
     await logAudit({ actor: 'admin', action: 'admin.logout', entity: 'admin', ip: clientIp(req) });
@@ -290,10 +288,10 @@ adminRouter.get(
   '/session',
   asyncRoute(async (req, res) => {
     res.json({
-      admin: { email: adminEmail(), scope: 'superadmin', session_id: req.admin.sessionId },
-      expires_at: req.admin.row?.expires_at || null,
+      admin: { email: config.adminEmail, scope: 'superadmin', session_id: req.admin.id },
+      expires_at: req.admin.expires_at || null,
       email_configured: emailConfigured(),
-      admin_configured: hasAdminPwd(),
+      admin_configured: adminPasswordConfigured(),
     });
   }),
 );
@@ -436,7 +434,7 @@ adminRouter.get(
       [req.params.id],
     );
     const u = result.rows[0];
-    if (!u) throw notFound('Usuário não encontrado.');
+    if (!u) throw notFound('not_found', 'Usuário não encontrado.');
     const [sessions, audit, logins] = await Promise.all([
       query('SELECT id, ip, user_agent, created_at, expires_at, revoked_at FROM user_sessions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20', [u.id]),
       query('SELECT * FROM audit_logs WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50', [u.id]),
@@ -450,7 +448,7 @@ adminRouter.post(
   '/users/:id/block',
   asyncRoute(async (req, res) => {
     const u = (await query('SELECT * FROM users WHERE id = $1', [req.params.id])).rows[0];
-    if (!u) throw notFound('Usuário não encontrado.');
+    if (!u) throw notFound('not_found', 'Usuário não encontrado.');
     const reason = String(req.body?.reason || '').trim().slice(0, 300) || null;
     await query('UPDATE users SET blocked_at = now(), blocked_reason = $2 WHERE id = $1', [u.id, reason]);
     const revoked = await query('UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL RETURNING id', [u.id]);
@@ -472,7 +470,7 @@ adminRouter.post(
   '/users/:id/unblock',
   asyncRoute(async (req, res) => {
     const u = (await query('SELECT * FROM users WHERE id = $1', [req.params.id])).rows[0];
-    if (!u) throw notFound('Usuário não encontrado.');
+    if (!u) throw notFound('not_found', 'Usuário não encontrado.');
     await query('UPDATE users SET blocked_at = NULL, blocked_reason = NULL WHERE id = $1', [u.id]);
     await logAudit({ userId: u.id, actor: 'superadmin', action: 'admin.user_unblocked', entity: 'user', entityId: u.id, ip: clientIp(req) });
     await logAuth({ scope: 'admin', email: u.email, userId: u.id, action: 'user_unblocked', success: true, ip: clientIp(req) });
@@ -484,7 +482,7 @@ adminRouter.put(
   '/users/:id/permissions',
   asyncRoute(async (req, res) => {
     const u = (await query('SELECT * FROM users WHERE id = $1', [req.params.id])).rows[0];
-    if (!u) throw notFound('Usuário não encontrado.');
+    if (!u) throw notFound('not_found', 'Usuário não encontrado.');
     const before = serializePermissions(u);
     const patch = sanitizePermissionPatch(req.body?.permissions || req.body);
     const next = { ...before, ...patch };
@@ -506,7 +504,7 @@ adminRouter.post(
   '/users/:id/revoke-sessions',
   asyncRoute(async (req, res) => {
     const u = (await query('SELECT * FROM users WHERE id = $1', [req.params.id])).rows[0];
-    if (!u) throw notFound('Usuário não encontrado.');
+    if (!u) throw notFound('not_found', 'Usuário não encontrado.');
     const revoked = await query('UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL RETURNING id', [u.id]);
     await logAudit({
       userId: u.id,
@@ -544,7 +542,7 @@ adminRouter.post(
   '/payments/:id/sync',
   asyncRoute(async (req, res) => {
     const payment = (await query('SELECT * FROM payments WHERE id = $1', [req.params.id])).rows[0];
-    if (!payment) throw notFound('Cobrança não encontrada.');
+    if (!payment) throw notFound('not_found', 'Cobrança não encontrada.');
     // Apenas consulta ativa no provedor via serviço existente; nunca marca como pago manualmente.
     const { refreshPayment } = await import('../services/payments.js');
     const updated = await refreshPayment({ userId: payment.user_id, id: payment.id });
@@ -575,7 +573,7 @@ adminRouter.post(
   '/withdrawals/:id/sync',
   asyncRoute(async (req, res) => {
     const w = (await query('SELECT * FROM withdrawals WHERE id = $1', [req.params.id])).rows[0];
-    if (!w) throw notFound('Saque não encontrado.');
+    if (!w) throw notFound('not_found', 'Saque não encontrado.');
     const { refreshWithdrawal } = await import('../services/withdrawals.js');
     const updated = await refreshWithdrawal({ userId: w.user_id, id: w.id });
     await logAudit({ userId: w.user_id, actor: 'superadmin', action: 'admin.withdrawal_synced', entity: 'withdrawal', entityId: w.id, ip: clientIp(req), meta: { status: updated?.status } });
@@ -625,7 +623,7 @@ adminRouter.post(
   '/api-keys/:id/revoke',
   asyncRoute(async (req, res) => {
     const key = (await query('SELECT * FROM api_keys WHERE id = $1', [req.params.id])).rows[0];
-    if (!key) throw notFound('API Key não encontrada.');
+    if (!key) throw notFound('not_found', 'API Key não encontrada.');
     await query('UPDATE api_keys SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL', [key.id]);
     await logAudit({ userId: key.user_id, actor: 'superadmin', action: 'admin.api_key_revoked', entity: 'api_key', entityId: key.id, ip: clientIp(req) });
     res.json({ ok: true });
@@ -684,11 +682,11 @@ adminRouter.get(
       provider,
       security: {
         admin_password_source: config.adminPasswordHash ? 'env_hash' : config.adminPassword ? 'env_plain' : 'missing',
-        admin_email: adminEmail(),
+        admin_email: config.adminEmail,
         email_provider: emailProviderStatus(),
         session_hours: config.adminSessionHours,
-        code_ttl_seconds: config.adminCodeTtlSeconds,
-        max_code_attempts: config.adminCodeMaxAttempts,
+        code_ttl_seconds: config.admin2faTtlSeconds,
+        max_code_attempts: config.admin2faMaxAttempts,
       },
     });
   }),
@@ -790,7 +788,7 @@ adminRouter.get(
         { name: 'Provedor financeiro', status: provider.configured ? 'configured' : 'not_configured', detail: `${provider.provider} · ${provider.environment}` },
         { name: 'Envio de e-mail (2FA/verificação)', status: email.configured ? 'configured' : 'not_configured', detail: email.provider || 'SMTP não configurado' },
         { name: 'Supabase Auth', status: config.supabaseUrl && config.supabaseAnonKey ? 'configured' : 'not_configured', detail: config.supabaseUrl ? 'Credenciais presentes' : 'Defina SUPABASE_URL e SUPABASE_ANON_KEY' },
-        { name: 'Super Admin', status: hasAdminPwd() ? 'configured' : 'not_configured', detail: hasAdminPwd() ? 'Senha definida por variável de ambiente' : 'Defina VSCPAY_ADMIN_PASSWORD' },
+        { name: 'Super Admin', status: adminPasswordConfigured() ? 'configured' : 'not_configured', detail: adminPasswordConfigured() ? 'Senha definida por variável de ambiente' : 'Defina VSCPAY_ADMIN_PASSWORD' },
       ],
       uptime_seconds: Math.round(process.uptime()),
       memory_mb: Math.round(process.memoryUsage().rss / 1024 / 1024),
@@ -811,6 +809,6 @@ adminRouter.get(
 adminRouter.all(
   '/*',
   asyncRoute(async (_req, _res) => {
-    throw notFound('Rota administrativa não encontrada.');
+    throw notFound('not_found', 'Rota administrativa não encontrada.');
   }),
 );

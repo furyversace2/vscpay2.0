@@ -38,6 +38,8 @@ export async function verifyUserSessionToken(token) {
   return { session, payload };
 }
 
+export const revokeUserSession = revokeUserSessionByToken;
+
 export async function revokeUserSessionByToken(token) {
   if (!token) return;
   const payload = verifyJwt(token);
@@ -87,6 +89,30 @@ export async function markAdminReauth(sessionId) {
 
 export async function revokeAdminSession(sessionId) {
   await query('UPDATE admin_sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL', [sessionId]);
+}
+
+export async function revokeAdminSessionByToken(token) {
+  if (!token) return;
+  const payload = verifyJwt(token);
+  if (!payload?.sid || payload.scope !== 'superadmin') return;
+  await revokeAdminSession(payload.sid);
+}
+
+/** Desafio 2FA: JWT de curta duração vinculado ao registro admin_challenges. */
+export async function createAdminChallenge({ challengeId, ip = null, userAgent = null, expiresInSeconds }) {
+  const seconds = Number(expiresInSeconds || 0) > 0 ? Number(expiresInSeconds) : 300;
+  return signJwt(
+    { scope: 'admin_challenge', sub: 'superadmin', cid: challengeId, ip, ua: userAgent ? String(userAgent).slice(0, 120) : null },
+    { expiresInSeconds: seconds },
+  );
+}
+
+export async function verifyAdminChallenge(token) {
+  if (!token) return null;
+  const payload = verifyJwt(token);
+  if (!payload || payload.scope !== 'admin_challenge' || !payload.cid) return null;
+  const res = await query('SELECT * FROM admin_challenges WHERE id = $1', [payload.cid]);
+  return res.rows[0] || null;
 }
 
 export async function revokeAllAdminSessions({ exceptId = null } = {}) {
