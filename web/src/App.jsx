@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { api, getToken, setToken } from './api.js';
+import { api, adminApi, getToken, setToken, getAdminToken, setAdminToken } from './api.js';
 import { Logo, Spinner } from './ui.jsx';
 import Auth from './pages/Auth.jsx';
 import Overview from './pages/Overview.jsx';
@@ -7,6 +7,7 @@ import Payments from './pages/Payments.jsx';
 import Withdrawals from './pages/Withdrawals.jsx';
 import Integrations from './pages/Integrations.jsx';
 import Settings from './pages/Settings.jsx';
+import Admin from './pages/Admin.jsx';
 
 const NAV = [
   { id: 'overview', label: 'Visão geral', icon: '◫' },
@@ -20,6 +21,7 @@ export default function App() {
   const [booting, setBooting] = useState(true);
   const [status, setStatus] = useState(null);
   const [user, setUser] = useState(null);
+  const [admin, setAdmin] = useState(null);
   const [page, setPage] = useState('overview');
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -30,6 +32,14 @@ export default function App() {
         const st = await api.get('/api/auth/status', { auth: false });
         if (cancelled) return;
         setStatus(st);
+        if (getAdminToken()) {
+          try {
+            const sess = await adminApi.get('/api/admin/session');
+            if (!cancelled) setAdmin(sess.admin);
+          } catch {
+            setAdminToken(null);
+          }
+        }
         if (getToken()) {
           try {
             const me = await api.get('/api/auth/me');
@@ -72,7 +82,27 @@ export default function App() {
     );
   }
 
-  if (!user) return <Auth status={status} onAuthed={onAuthed} />;
+  if (admin) {
+    return (
+      <Admin
+        admin={admin}
+        onExit={() => {
+          setAdminToken(null);
+          setAdmin(null);
+        }}
+      />
+    );
+  }
+
+  if (!user) {
+    return (
+      <Auth
+        status={status}
+        onAuthed={onAuthed}
+        onAdminAuthed={(a) => setAdmin(a || { email: 'Super Admin', scope: 'superadmin' })}
+      />
+    );
+  }
 
   function navigate(id) {
     setPage(id);
