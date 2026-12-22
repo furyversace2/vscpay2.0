@@ -1,4 +1,5 @@
 const TOKEN_KEY = 'vscpay_token';
+const ADMIN_TOKEN_KEY = 'vscpay_admin_token';
 
 export function getToken() {
   try {
@@ -17,6 +18,24 @@ export function setToken(token) {
   }
 }
 
+// Sessão administrativa fica em chave separada da sessão de usuário comum.
+export function getAdminToken() {
+  try {
+    return localStorage.getItem(ADMIN_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAdminToken(token) {
+  try {
+    if (token) localStorage.setItem(ADMIN_TOKEN_KEY, token);
+    else localStorage.removeItem(ADMIN_TOKEN_KEY);
+  } catch {
+    /* storage indisponível */
+  }
+}
+
 export class ApiError extends Error {
   constructor(status, code, message, details) {
     super(message);
@@ -26,11 +45,11 @@ export class ApiError extends Error {
   }
 }
 
-async function request(method, path, body, { auth = true } = {}) {
+async function request(method, path, body, { auth = true, admin = false } = {}) {
   const headers = { Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const token = getToken();
-  if (auth && token) headers.Authorization = `Bearer ${token}`;
+  const token = admin ? getAdminToken() : getToken();
+  if ((auth || admin) && token) headers.Authorization = `Bearer ${token}`;
 
   let res;
   try {
@@ -64,6 +83,14 @@ export const api = {
   post: (path, body, opts) => request('POST', path, body ?? {}, opts),
   put: (path, body, opts) => request('PUT', path, body ?? {}, opts),
   del: (path, opts) => request('DELETE', path, undefined, opts),
+};
+
+// Todas as chamadas administrativas usam apenas o token de sessão administrativa.
+export const adminApi = {
+  get: (path, opts = {}) => request('GET', path, undefined, { ...opts, admin: true }),
+  post: (path, body, opts = {}) => request('POST', path, body ?? {}, { ...opts, admin: true }),
+  put: (path, body, opts = {}) => request('PUT', path, body ?? {}, { ...opts, admin: true }),
+  del: (path, opts = {}) => request('DELETE', path, undefined, { ...opts, admin: true }),
 };
 
 export function brl(cents) {
