@@ -435,7 +435,7 @@ test('9. Isolamento dos dados entre usuários (e bloqueio/desbloqueio pelo admin
   assert.equal(block.status, 200, JSON.stringify(block.json));
 
   const blockedMe = await req('GET', '/api/auth/me', { token: userB.token });
-  assert.equal(blockedMe.status, 403, 'sessão do usuário bloqueado é recusada');
+  assert.equal(blockedMe.status, 401, 'sessão do usuário bloqueado é invalidada');
 
   const blockedLogin = await req('POST', '/api/auth/login', {
     body: { email: 'userb@example.test', password: 'SenhaForte#789' },
