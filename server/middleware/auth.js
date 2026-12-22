@@ -3,6 +3,7 @@ import { config } from '../config.js';
 import { query } from '../db/index.js';
 import { decrypt, hmacHex, timingSafeEqualStr, verifyJwt } from '../lib/crypto.js';
 import { forbidden, HttpError, unauthorized } from '../lib/http.js';
+import { verifyAdminSessionToken, verifyUserSessionToken } from '../services/sessions.js';
 
 function bearer(req) {
   const h = req.headers.authorization || '';
@@ -30,12 +31,28 @@ function verifySupabaseJwt(token) {
   }
 }
 
+export function assertAccountActive(user) {
+  if (user?.blocked_at) {
+    throw forbidden('account_blocked', user.blocked_reason ? `Conta bloqueada: ${user.blocked_reason}` : 'Sua conta foi bloqueada pelo administrador.');
+  }
+  return user;
+}
+
+/**
+ * Resolve o usuário comum a partir do token de sessão.
+ * - Tokens administrativos (scope superadmin / admin_challenge) NUNCA autenticam usuário comum.
+ * - Sessões de usuário são validadas no servidor (revogação, expiração, hash do token).
+ */
 export async function userFromSessionToken(token) {
   if (!token) return null;
   const local = verifyJwt(token);
-  if (local?.sub) {
-    const res = await query('SELECT * FROM users WHERE id = $1', [local.sub]);
-    return res.rows[0] || null;
+  if (local) {
+    if (local.scope && local.scope !== 'user') return null;
+    const verified = await verifyUserSessionToken(token);
+    if (!verified) return null;
+    const res = await query('SELECT * FROM users WHERE id = $1', [verified.payload.sub]);
+    const user = res.rows[0] || null;
+    return user ? assertAccountActive(user) : null;
   }
   const supa = verifySupabaseJwt(token);
   if (supa?.sub) {
@@ -45,19 +62,20 @@ export async function userFromSessionToken(token) {
     );
     if (existing.rows.length > 0) {
       const user = existing.rows[0];
+      assertAccountActive(user);
       if (!user.external_auth_id) {
         await query('UPDATE users SET external_auth_id = $2 WHERE id = $1', [user.id, supa.sub]);
       }
       return user;
     }
-    // Provisiona apenas se não existir nenhum usuário (gateway privada de uso pessoal).
+    // Provisiona apenas se o cadastro estiver aberto.
     if (config.allowRegistration) {
       const count = await query('SELECT COUNT(*)::int AS total FROM users');
       const id = crypto.randomUUID();
       const role = Number(count.rows[0].total) === 0 ? 'owner' : 'member';
       const inserted = await query(
-        `INSERT INTO users (id, email, password_hash, name, role, external_auth_id)
-         VALUES ($1, $2, 'supabase-auth', $3, $4, $5) RETURNING *`,
+        `INSERT INTO users (id, email, password_hash, name, role, external_auth_id, email_verified_at)
+         VALUES ($1, $2, 'supabase-auth', $3, $4, $5, now()) RETURNING *`,
         [id, supa.email || `${supa.sub}@supabase.local`, supa.user_metadata?.name || null, role, supa.sub],
       );
       return inserted.rows[0];
@@ -66,13 +84,48 @@ export async function userFromSessionToken(token) {
   return null;
 }
 
-/** Sessão do painel (cookie httpOnly ou Bearer). */
+/** Sessão do painel do usuário (cookie httpOnly ou Bearer). */
 export async function requireUser(req, _res, next) {
   try {
     const token = req.cookies?.vsc_session || bearer(req);
     const user = await userFromSessionToken(token);
     if (!user) throw unauthorized('unauthenticated', 'Faça login para acessar o painel.');
     req.user = user;
+    req.sessionToken = token;
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * Autorização do Super Administrador. Verifica no servidor em todas as rotas /api/admin.
+ * Cookie próprio (vsc_admin_session) ou Bearer com scope superadmin.
+ * Usuário comum autenticado recebe 403 explícito; sem sessão administrativa, 401.
+ */
+export async function requireSuperAdmin(req, _res, next) {
+  try {
+    const cookieToken = req.cookies?.vsc_admin_session || null;
+    const bearerToken = bearer(req);
+
+    let session = await verifyAdminSessionToken(cookieToken);
+    let source = session ? 'cookie' : null;
+
+    if (!session && bearerToken) {
+      const payload = verifyJwt(bearerToken);
+      if (payload?.scope === 'superadmin') {
+        session = await verifyAdminSessionToken(bearerToken);
+        if (session) source = 'bearer';
+      } else {
+        const user = await userFromSessionToken(bearerToken).catch(() => null);
+        if (user) {
+          throw forbidden('admin_only', 'Área restrita ao Super Administrador.');
+        }
+      }
+    }
+
+    if (!session) throw unauthorized('admin_auth_required', 'Autenticação administrativa necessária.');
+    req.admin = { ...session, source };
     next();
   } catch (err) {
     next(err);
@@ -117,9 +170,7 @@ export async function requireApiKey(req, _res, next) {
           'Esta API Key exige assinatura X-VSC-Signature em todas as requisições.',
         );
       }
-      if (!secret && sigHeader) {
-        // A assinatura comprova posse do secret; header X-API-Secret não é obrigatório no modo assinatura.
-      } else if (secret && !timingSafeEqualStr(secret, apiSecret)) {
+      if (secret && !timingSafeEqualStr(secret, apiSecret)) {
         throw unauthorized('invalid_api_secret', 'API Secret inválido.');
       }
       const parts = Object.fromEntries(
@@ -154,6 +205,7 @@ export async function requireApiKey(req, _res, next) {
     await query('UPDATE api_keys SET last_used_at = now() WHERE id = $1', [key.id]).catch(() => {});
     const userRes = await query('SELECT * FROM users WHERE id = $1', [key.user_id]);
     if (!userRes.rows[0]) throw new HttpError(401, 'api_key_orphan', 'Usuário da API Key não existe.');
+    assertAccountActive(userRes.rows[0]);
 
     req.user = userRes.rows[0];
     req.apiKey = key;

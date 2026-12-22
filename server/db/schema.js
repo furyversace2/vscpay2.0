@@ -306,4 +306,10 @@ CREATE TABLE IF NOT EXISTS email_tokens (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS email_tokens_hash ON email_tokens (token_hash, purpose);
+
+-- Backfill único: usuários existentes antes da verificação de e-mail ficam verificados.
+UPDATE users SET email_verified_at = COALESCE(created_at, now())
+  WHERE email_verified_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'migration:email_verified_backfill');
+INSERT INTO settings (key, value) VALUES ('migration:email_verified_backfill', '1') ON CONFLICT (key) DO NOTHING;
 `;
