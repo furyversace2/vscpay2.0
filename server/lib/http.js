@@ -59,6 +59,18 @@ export function errorHandler(err, req, res, _next) {
     return res.status(400).json({ error: { code: 'invalid_json', message: 'JSON inválido no corpo da requisição.' } });
   }
   console.error('[vscpay:error]', err?.stack || err);
+  try {
+    const { recordServerError } = await import('./errors.js');
+    recordServerError({
+      method: req.method,
+      path: req.originalUrl,
+      status: 500,
+      message: err?.message || String(err),
+      stack: err?.stack,
+    });
+  } catch {
+    /* ring buffer é opcional */
+  }
   return res.status(500).json({
     error: { code: 'internal_error', message: 'Erro interno inesperado.' },
   });
