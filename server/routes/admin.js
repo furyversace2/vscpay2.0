@@ -252,7 +252,12 @@ adminRouter.post(
     );
     if (consumed.rows.length === 0) throw unauthorized('code_used', 'Este código já foi utilizado.');
 
-    const sessionToken = await createAdminSession({ ip, userAgent: ua, expiresInSeconds: config.adminSessionHours * 3600 });
+    const sessionToken = await createAdminSession({
+      email: config.adminEmail,
+      ip,
+      userAgent: ua,
+      expiresInSeconds: config.adminSessionHours * 3600,
+    });
     setAdminCookie(res, sessionToken, config.adminSessionHours * 3600 * 1000);
     await logAuth({ scope: 'admin', email: 'admin', action: 'login', success: true, ip, userAgent: ua, detail: '2fa_ok' });
     await logAudit({ actor: 'admin', action: 'admin.login', entity: 'admin', ip, meta: { user_agent: ua } });

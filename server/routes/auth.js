@@ -88,7 +88,7 @@ async function startUserSession(req, res, user) {
 }
 
 async function sendVerificationEmail(req, user) {
-  const token = await createEmailToken({
+  const { token } = await createEmailToken({
     userId: user.id,
     email: user.email,
     purpose: 'verify_email',
