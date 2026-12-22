@@ -130,13 +130,13 @@ test('1. Criação de conta: valida campos, previne duplicidade e verifica e-mai
     body: { name: 'Teste', email: 'fraca@example.test', password: '123', confirm_password: '123' },
   });
   assert.equal(weak.status, 400);
-  assert.equal(weak.json.error, 'weak_password');
+  assert.equal(weak.json.error?.code, 'weak_password');
 
   const mismatch = await req('POST', '/api/auth/register', {
     body: { name: 'Teste', email: 'mismatch@example.test', password: 'SenhaForte#123', confirm_password: 'Outra#12345' },
   });
   assert.equal(mismatch.status, 400);
-  assert.equal(mismatch.json.error, 'password_mismatch');
+  assert.equal(mismatch.json.error?.code, 'password_mismatch');
 
   const badMail = await req('POST', '/api/auth/register', {
     body: { name: 'Teste', email: 'nao-e-email', password: 'SenhaForte#123', confirm_password: 'SenhaForte#123' },
@@ -168,7 +168,7 @@ test('1. Criação de conta: valida campos, previne duplicidade e verifica e-mai
     body: { name: 'Outro', email: 'usera@example.test', password: 'SenhaForte#123', confirm_password: 'SenhaForte#123' },
   });
   assert.equal(dup.status, 400);
-  assert.equal(dup.json.error, 'email_in_use');
+  assert.equal(dup.json.error?.code, 'email_in_use');
 
   // Senha armazenada com hash seguro (nunca em texto claro)
   const hashRow = await globalThis.__query('SELECT password_hash FROM users WHERE email = $1', ['usera@example.test']);
@@ -192,7 +192,7 @@ test('2. Login de usuário: senha incorreta negada, correta cria sessão', async
     body: { email: 'usera@example.test', password: 'SenhaErrada#123' },
   });
   assert.equal(wrong.status, 401);
-  assert.equal(wrong.json.error, 'invalid_credentials');
+  assert.equal(wrong.json.error?.code, 'invalid_credentials');
 
   const ok = await req('POST', '/api/auth/login', {
     body: { email: 'usera@example.test', password: 'SenhaForte#123' },
@@ -258,7 +258,7 @@ test('4. Acesso administrativo com senha incorreta é negado e não envia códig
   const before = outbox.length;
   const bad = await adminRequestChallenge('senha-completamente-errada');
   assert.equal(bad.status, 401);
-  assert.equal(bad.json.error, 'invalid_admin_credentials');
+  assert.equal(bad.json.error?.code, 'invalid_admin_credentials');
   assert.equal(bad.json.challenge_token, undefined);
   assert.equal(outbox.length, before, 'nenhum código 2FA é enviado sem senha administrativa correta');
 
@@ -272,7 +272,7 @@ test('5. Envio do código 2FA após senha administrativa correta (acesso bloquea
   const ch = await adminRequestChallenge();
   assert.equal(ch.status, 200, JSON.stringify(ch.json));
   assert.ok(ch.json.challenge_token, 'retorna challenge_token opaco');
-  assert.equal(ch.json.sent_to, 'furyvsc@gmail.com');
+  assert.equal(ch.json.sent_to, 'f***@gmail.com');
   assert.ok(ch.json.expires_in_seconds <= 300, 'código expira em até 5 minutos');
   assert.equal(outbox.length, before + 1, 'um código é enviado');
   const mail = lastEmailTo('furyvsc@gmail.com');
@@ -291,7 +291,7 @@ test('5. Envio do código 2FA após senha administrativa correta (acesso bloquea
     body: { challenge_token: ch.json.challenge_token, code: wrongCode },
   });
   assert.equal(bad.status, 401);
-  assert.equal(bad.json.error, 'invalid_code');
+  assert.equal(bad.json.error?.code, 'invalid_code');
 
   // Guarda para o teste 6
   globalThis.__pendingChallenge = { challenge: ch.json.challenge_token, code: extractCode(mail.text) };
@@ -316,7 +316,7 @@ test('6. Acesso administrativo com código correto libera painel e código é de
   // Código não pode ser reutilizado
   const reuse = await req('POST', '/api/admin/auth/2fa/verify', { body: { challenge_token: challenge, code } });
   assert.equal(reuse.status, 401);
-  assert.equal(reuse.json.error, 'code_used');
+  assert.equal(reuse.json.error?.code, 'code_used');
 
   // Log de auditoria do acesso administrativo
   const logs = await req('GET', '/api/admin/auth-logs', { token: adminToken });
@@ -338,7 +338,7 @@ test('7. Bloqueio de acesso com código expirado', async () => {
 
   const expired = await req('POST', '/api/admin/auth/2fa/verify', { body: { challenge_token: ch.json.challenge_token, code } });
   assert.equal(expired.status, 401);
-  assert.equal(expired.json.error, 'code_expired');
+  assert.equal(expired.json.error?.code, 'code_expired');
 
   // Nenhum acesso administrativo é concedido
   const overview = await req('GET', '/api/admin/overview', { token: expired.json.token || 'nenhum' });
@@ -350,7 +350,7 @@ test('8. Usuário comum não acessa o painel administrativo (autorização no ba
   for (const p of ['/api/admin/overview', '/api/admin/users', '/api/admin/payments', '/api/admin/balances', '/api/admin/settings/platform']) {
     const r = await req('GET', p, { token: userA.token });
     assert.equal(r.status, 403, `${p} deveria negar usuário comum`);
-    assert.equal(r.json.error, 'admin_only');
+    assert.equal(r.json.error?.code, 'admin_only');
   }
   const post = await req('POST', '/api/admin/auth/logout-all', { token: userA.token });
   assert.equal(post.status, 403);
@@ -434,13 +434,13 @@ test('9. Isolamento dos dados entre usuários (e bloqueio/desbloqueio pelo admin
   assert.equal(block.status, 200, JSON.stringify(block.json));
 
   const blockedMe = await req('GET', '/api/auth/me', { token: userB.token });
-  assert.equal(blockedMe.status, 401, 'sessão do usuário bloqueado é inválida');
+  assert.equal(blockedMe.status, 403, 'sessão do usuário bloqueado é recusada');
 
   const blockedLogin = await req('POST', '/api/auth/login', {
     body: { email: 'userb@example.test', password: 'SenhaForte#789' },
   });
   assert.equal(blockedLogin.status, 403);
-  assert.equal(blockedLogin.json.error, 'account_blocked');
+  assert.equal(blockedLogin.json.error?.code, 'account_blocked');
 
   // Usuário A continua funcionando normalmente
   const meA = await req('GET', '/api/auth/me', { token: userA.token });
