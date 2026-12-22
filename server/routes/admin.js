@@ -344,7 +344,13 @@ adminRouter.get(
       query('SELECT COUNT(*)::int AS total FROM users WHERE blocked_at IS NOT NULL'),
       query('SELECT id, email, name, role, blocked_at, created_at, last_login_at FROM users ORDER BY created_at DESC LIMIT 8'),
     ]);
-    const accounts = await query('SELECT COALESCE(SUM(available_balance),0) AS available, COALESCE(SUM(pending_balance),0) AS pending FROM accounts');
+    const accounts = await query(
+      `SELECT COALESCE(SUM(CASE WHEN e.direction = 'credit' THEN e.amount_cents ELSE -e.amount_cents END), 0) AS available
+         FROM ledger_accounts a
+         LEFT JOIN ledger_entries e ON e.account_id = a.id
+        WHERE a.code = 'user_payable' AND a.user_id IS NOT NULL`,
+    );
+    const pendingRes = await query("SELECT COALESCE(SUM(amount_cents), 0) AS pending FROM payments WHERE status = 'pending'");
     const statuses = await query('SELECT status, COUNT(*)::int AS total FROM withdrawals GROUP BY status');
     res.json({
       counts: {
@@ -360,7 +366,7 @@ adminRouter.get(
         payments_volume: payments.rows[0].volume,
         withdrawals_volume: withdrawals.rows[0].volume,
         user_available_balance: accounts.rows[0]?.available ?? 0,
-        user_pending_balance: accounts.rows[0]?.pending ?? 0,
+        user_pending_balance: pendingRes.rows[0]?.pending ?? 0,
       },
       withdrawals_by_status: statuses.rows,
       recent_users: recentUsers.rows,

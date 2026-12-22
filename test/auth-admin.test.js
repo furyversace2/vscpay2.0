@@ -415,7 +415,8 @@ test('9. Isolamento dos dados entre usuários (e bloqueio/desbloqueio pelo admin
   });
   if (whB.status === 201) {
     const listWhA = await req('GET', '/api/app/webhooks', { token: userA.token });
-    const urlsA = (listWhA.json.data || []).map((w) => w.url);
+    const endpointListA = Array.isArray(listWhA.json.data) ? listWhA.json.data : (listWhA.json.data?.endpoints || listWhA.json.endpoints || []);
+    const urlsA = endpointListA.map((w) => w.url);
     assert.ok(!urlsA.includes('https://hooks.example.test/userb'));
   }
 
