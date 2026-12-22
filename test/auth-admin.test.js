@@ -321,7 +321,7 @@ test('6. Acesso administrativo com código correto libera painel e código é de
   // Log de auditoria do acesso administrativo
   const logs = await req('GET', '/api/admin/auth-logs', { token: adminToken });
   assert.equal(logs.status, 200);
-  const actions = (logs.json.logs || logs.json.data || []).map((l) => l.action || l.detail);
+  const actions = (logs.json.auth_logs || logs.json.logs || logs.json.data || []).map((l) => l.action || l.detail);
   assert.ok(actions.length > 0, 'há registros de autenticação');
 });
 

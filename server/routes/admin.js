@@ -413,13 +413,16 @@ adminRouter.get(
       where = `WHERE LOWER(u.email) LIKE $1 OR LOWER(COALESCE(u.name,'')) LIKE $1`;
     }
     const result = await query(
-      `SELECT u.*, a.available_balance, a.pending_balance,
+      `SELECT u.*,
+              (SELECT COALESCE(SUM(CASE WHEN e.direction = 'credit' THEN e.amount_cents ELSE -e.amount_cents END), 0)
+                 FROM ledger_accounts la JOIN ledger_entries e ON e.account_id = la.id
+                WHERE la.user_id = u.id AND la.code = 'user_payable') AS available_balance,
+              (SELECT COALESCE(SUM(p.amount_cents), 0) FROM payments p WHERE p.user_id = u.id AND p.status = 'pending') AS pending_balance,
               (SELECT COUNT(*)::int FROM payments p WHERE p.user_id = u.id) AS payments_count,
               (SELECT COUNT(*)::int FROM transactions t WHERE t.user_id = u.id) AS transactions_count,
               (SELECT COUNT(*)::int FROM withdrawals w WHERE w.user_id = u.id) AS withdrawals_count,
               (SELECT COUNT(*)::int FROM api_keys k WHERE k.user_id = u.id AND k.revoked_at IS NULL) AS api_keys_count
          FROM users u
-         LEFT JOIN accounts a ON a.user_id = u.id
          ${where}
         ORDER BY u.created_at DESC
         LIMIT 200`,
@@ -433,13 +436,16 @@ adminRouter.get(
   '/users/:id',
   asyncRoute(async (req, res) => {
     const result = await query(
-      `SELECT u.*, a.available_balance, a.pending_balance,
+      `SELECT u.*,
+              (SELECT COALESCE(SUM(CASE WHEN e.direction = 'credit' THEN e.amount_cents ELSE -e.amount_cents END), 0)
+                 FROM ledger_accounts la JOIN ledger_entries e ON e.account_id = la.id
+                WHERE la.user_id = u.id AND la.code = 'user_payable') AS available_balance,
+              (SELECT COALESCE(SUM(p.amount_cents), 0) FROM payments p WHERE p.user_id = u.id AND p.status = 'pending') AS pending_balance,
               (SELECT COUNT(*)::int FROM payments p WHERE p.user_id = u.id) AS payments_count,
               (SELECT COUNT(*)::int FROM transactions t WHERE t.user_id = u.id) AS transactions_count,
               (SELECT COUNT(*)::int FROM withdrawals w WHERE w.user_id = u.id) AS withdrawals_count,
               (SELECT COUNT(*)::int FROM api_keys k WHERE k.user_id = u.id AND k.revoked_at IS NULL) AS api_keys_count
          FROM users u
-         LEFT JOIN accounts a ON a.user_id = u.id
         WHERE u.id = $1`,
       [req.params.id],
     );
@@ -607,9 +613,16 @@ adminRouter.get(
   '/balances',
   asyncRoute(async (_req, res) => {
     const rows = await query(
-      `SELECT a.*, u.email AS user_email, u.name AS user_name
-         FROM accounts a LEFT JOIN users u ON u.id = a.user_id
-        ORDER BY a.available_balance DESC`,
+      `SELECT la.id, la.user_id, la.code, la.name, la.type,
+              COALESCE(SUM(CASE WHEN e.direction = 'credit' THEN e.amount_cents ELSE -e.amount_cents END), 0) AS available_balance,
+              (SELECT COALESCE(SUM(p.amount_cents), 0) FROM payments p WHERE p.user_id = la.user_id AND p.status = 'pending') AS pending_balance,
+              u.email AS user_email, u.name AS user_name
+         FROM ledger_accounts la
+         LEFT JOIN ledger_entries e ON e.account_id = la.id
+         LEFT JOIN users u ON u.id = la.user_id
+        WHERE la.user_id IS NOT NULL AND la.code = 'user_payable'
+        GROUP BY la.id, la.user_id, la.code, la.name, la.type, u.email, u.name
+        ORDER BY available_balance DESC`,
     );
     // Registros contábeis (ledger) são a fonte de verdade; o admin só visualiza.
     res.json({ balances: rows.rows });
