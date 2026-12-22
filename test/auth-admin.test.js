@@ -110,7 +110,7 @@ before(async () => {
   const { query } = await import('../server/db/index.js');
   const app = createApp();
   await new Promise((resolve) => {
-    const server = app.listen(0, '127.0.0.1', () => resolve(server));
+    const server = app.listen(0, '0.0.0.0', () => resolve(server));
     globalThis.__server = server;
   });
   base = `http://127.0.0.1:${globalThis.__server.address().port}`;
