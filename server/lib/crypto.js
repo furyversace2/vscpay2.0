@@ -97,3 +97,17 @@ export async function verifyPassword(password, hash) {
     return false;
   }
 }
+
+export function randomNumericCode(length = 6) {
+  const n = Math.max(4, Math.min(10, Number(length) || 6));
+  let out = '';
+  while (out.length < n) {
+    for (const b of crypto.randomBytes(n * 2)) {
+      if (b < 250) {
+        out += String(b % 10);
+        if (out.length === n) break;
+      }
+    }
+  }
+  return out;
+}
