@@ -152,16 +152,14 @@ adminRouter.post(
     const ua = req.headers['user-agent'] || null;
     const token = String(req.body?.challenge_token || '').trim();
     const challenge = await verifyAdminChallenge(token);
-    if (!challenge) throw unauthorized('challenge_invalid', 'Desafio expirado ou inválido. Informe a senha administrativa novamente.');
+    if (!challenge || challenge.used_at) throw unauthorized('challenge_invalid', 'Desafio expirado ou inválido. Informe a senha administrativa novamente.');
+    if (new Date(challenge.expires_at).getTime() < Date.now()) throw unauthorized('challenge_invalid', 'Desafio expirado ou inválido. Informe a senha administrativa novamente.');
     if (!emailConfigured()) throw new HttpError(503, 'email_not_configured', 'Envio de e-mail não configurado.');
 
-    const resendLimit = await checkThrottle(`admin:resend:${challenge.id}`, {
-      max: 1,
-      windowSeconds: config.admin2faResendSeconds,
-      lockSeconds: config.admin2faResendSeconds,
-    });
+    // Limite de reenvio por IP: um novo código por intervalo de segurança.
+    const resendLimit = await checkThrottle(`admin:resend:${ip}`);
     if (resendLimit.locked) {
-      throw rateLimited(resendLimit.retryAfterSeconds, 'Aguarde para solicitar um novo código.');
+      throw rateLimited(resendLimit.retryAfterSeconds || resendLimit.retry_after_seconds, 'Aguarde para solicitar um novo código.');
     }
 
     const code = randomNumericCode(6);
@@ -190,6 +188,7 @@ adminRouter.post(
       expiresInSeconds: config.admin2faTtlSeconds,
     });
     await logAuth({ scope: 'admin', email: 'admin', action: '2fa_resend', success: true, ip, userAgent: ua });
+    await registerFailure(`admin:resend:${ip}`, 1, config.admin2faResendSeconds, config.admin2faResendSeconds);
     res.json({
       challenge_token: newToken,
       expires_in_seconds: config.admin2faTtlSeconds,
