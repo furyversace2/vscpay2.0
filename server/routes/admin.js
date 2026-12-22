@@ -336,8 +336,8 @@ adminRouter.get(
   asyncRoute(async (_req, res) => {
     const [users, payments, withdrawals, transactions, apiKeys, webhooks, blocked, recentUsers] = await Promise.all([
       query('SELECT COUNT(*)::int AS total FROM users'),
-      query("SELECT COUNT(*)::int AS total, COALESCE(SUM(amount),0) AS volume FROM payments"),
-      query("SELECT COUNT(*)::int AS total, COALESCE(SUM(amount),0) AS volume FROM withdrawals"),
+      query("SELECT COUNT(*)::int AS total, COALESCE(SUM(amount_cents),0) AS volume FROM payments"),
+      query("SELECT COUNT(*)::int AS total, COALESCE(SUM(amount_cents),0) AS volume FROM withdrawals"),
       query('SELECT COUNT(*)::int AS total FROM transactions'),
       query('SELECT COUNT(*)::int AS total FROM api_keys WHERE revoked_at IS NULL'),
       query('SELECT COUNT(*)::int AS total FROM webhook_endpoints'),

@@ -36,7 +36,7 @@ delete process.env.SUPABASE_ANON_KEY;
 delete process.env.RESEND_API_KEY;
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vscpay-auth-'));
-process.env.PGLITE_DATA_DIR = tmpDir;
+process.env.PGLITE_DIR = tmpDir;
 
 const outbox = [];
 let base;
