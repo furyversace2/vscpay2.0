@@ -467,7 +467,7 @@ authRouter.post(
         if (!emailProviderStatus().configured) {
           throw new HttpError(503, 'email_not_configured', 'Envio de e-mail não está configurado no servidor.');
         }
-        const token = await createEmailToken({
+        const { token } = await createEmailToken({
           userId: user.id,
           email,
           purpose: 'reset_password',
