@@ -1,3 +1,5 @@
+import { recordServerError } from './errors.js';
+
 export class HttpError extends Error {
   constructor(status, code, message, details) {
     super(message);
@@ -60,7 +62,6 @@ export function errorHandler(err, req, res, _next) {
   }
   console.error('[vscpay:error]', err?.stack || err);
   try {
-    const { recordServerError } = await import('./errors.js');
     recordServerError({
       method: req.method,
       path: req.originalUrl,
